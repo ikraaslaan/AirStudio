@@ -1,0 +1,190 @@
+import os
+import wave
+import numpy as np
+import pygame
+
+
+class SoundEngine:
+    """
+    Air Studio için düşük gecikmeli (low-latency) Pygame ses motoru.
+    Eğer ses dosyaları (assets/sounds/*.wav) mevcut değilse, NumPy ile
+    harmonik piyano notalarını ve davul seslerini matematiksel olarak sentezler.
+    """
+
+    PIANO_NOTES = {
+        "C4": 261.63,   # Do
+        "C#4": 277.18,  # Do Diyez
+        "D4": 293.66,   # Re
+        "D#4": 311.13,  # Re Diyez
+        "E4": 329.63,   # Mi
+        "F4": 349.23,   # Fa
+        "F#4": 369.99,  # Fa Diyez
+        "G4": 392.00,   # Sol
+        "G#4": 415.30,  # Sol Diyez
+        "A4": 440.00,   # La
+        "A#4": 466.16,  # La Diyez
+        "B4": 493.88,   # Si
+        "C5": 523.25,   # İnce Do
+    }
+
+    DRUM_NAMES = ["Kick", "Snare", "HiHat", "Crash"]
+
+    def __init__(self, assets_dir: str = "assets/sounds", sample_rate: int = 44100):
+        self.assets_dir = assets_dir
+        self.sample_rate = sample_rate
+        os.makedirs(self.assets_dir, exist_ok=True)
+
+        # Milisaniyelik tepki süresi için düşük buffer (512) ile mixer başlatma
+        pygame.mixer.pre_init(frequency=self.sample_rate, size=-16, channels=2, buffer=512)
+        pygame.mixer.init()
+        pygame.mixer.set_num_channels(32)  # Polifonik (aynı anda çoklu ses) desteği
+
+        # Eksik ses dosyalarını sentezle ve belleğe yükle
+        self._ensure_sound_files()
+        self.piano_sounds = {}
+        self.drum_sounds = {}
+        self._load_sounds()
+
+    def _save_wav(self, filepath: str, signal: np.ndarray):
+        """[-1.0, 1.0] aralığındaki NumPy sinyalini stereo 16-bit WAV dosyası olarak kaydeder."""
+        signal = np.clip(signal, -1.0, 1.0)
+        pcm16 = (signal * 32767).astype(np.int16)
+        # Stereo (2 kanal) için sinyali iki kanala kopyala
+        stereo = np.column_stack((pcm16, pcm16)).flatten()
+
+        with wave.open(filepath, "w") as wav_file:
+            wav_file.setnchannels(2)
+            wav_file.setsampwidth(2)  # 16-bit = 2 byte
+            wav_file.setframerate(self.sample_rate)
+            wav_file.writeframes(stereo.tobytes())
+
+    def _synthesize_piano_note(self, freq: float, duration: float = 0.85) -> np.ndarray:
+        """Harmonikler ve üstel sönümlenme (ADSR benzeri zarf) ile gerçekçi piyano tınısı üretir."""
+        t = np.linspace(0, duration, int(self.sample_rate * duration), endpoint=False)
+
+        # Temel frekans + harmonikler (piyano tınısı için)
+        wave_signal = (
+            1.00 * np.sin(2 * np.pi * freq * t)
+            + 0.40 * np.sin(2 * np.pi * (freq * 2) * t)
+            + 0.15 * np.sin(2 * np.pi * (freq * 3) * t)
+            + 0.05 * np.sin(2 * np.pi * (freq * 4) * t)
+        )
+
+        # Hızlı atak (attack) ve doğal üstel sönümlenme (decay)
+        attack_samples = int(0.01 * self.sample_rate)
+        attack = np.linspace(0.0, 1.0, attack_samples)
+        decay = np.exp(-4.5 * t)
+        envelope = decay.copy()
+        envelope[:attack_samples] *= attack
+
+        signal = wave_signal * envelope
+        return signal / np.max(np.abs(signal)) * 0.85
+
+    def _synthesize_drum(self, drum_type: str) -> np.ndarray:
+        """Davul pedleri için fiziksel modele dayalı sentetik davul sesleri üretir."""
+        rng = np.random.default_rng(42)
+
+        if drum_type == "Kick":
+            duration = 0.35
+            t = np.linspace(0, duration, int(self.sample_rate * duration), endpoint=False)
+            # Frekansı 150 Hz'den 40 Hz'e hızla düşen bas vuruş (pitch sweep)
+            freq_sweep = 40 + 110 * np.exp(-25 * t)
+            phase = 2 * np.pi * np.cumsum(freq_sweep) / self.sample_rate
+            envelope = np.exp(-9.0 * t)
+            signal = np.sin(phase) * envelope
+
+        elif drum_type == "Snare":
+            duration = 0.30
+            t = np.linspace(0, duration, int(self.sample_rate * duration), endpoint=False)
+            # Gövde tonu (180 Hz) + Trampet tel gürültüsü (white noise)
+            body = np.sin(2 * np.pi * 180 * t) * np.exp(-18 * t)
+            noise = rng.uniform(-1.0, 1.0, len(t)) * np.exp(-12 * t)
+            signal = 0.45 * body + 0.75 * noise
+
+        elif drum_type == "HiHat":
+            duration = 0.15
+            t = np.linspace(0, duration, int(self.sample_rate * duration), endpoint=False)
+            # Yüksek frekanslı metalik zil sesi
+            noise = rng.uniform(-1.0, 1.0, len(t))
+            metallic = np.sin(2 * np.pi * 6500 * t) + np.sin(2 * np.pi * 9200 * t)
+            envelope = np.exp(-35 * t)
+            signal = (0.7 * noise * metallic) * envelope
+
+        else:  # Crash
+            duration = 0.75
+            t = np.linspace(0, duration, int(self.sample_rate * duration), endpoint=False)
+            noise = rng.uniform(-1.0, 1.0, len(t))
+            shimmer = (
+                np.sin(2 * np.pi * 3800 * t)
+                + 0.7 * np.sin(2 * np.pi * 5400 * t)
+                + 0.5 * np.sin(2 * np.pi * 7800 * t)
+            )
+            envelope = np.exp(-4.5 * t)
+            signal = (noise * shimmer) * envelope
+
+        return signal / (np.max(np.abs(signal)) + 1e-8) * 0.90
+
+    def _ensure_sound_files(self):
+        """Piyano ve davul WAV dosyaları yoksa otomatik oluşturur."""
+        for note, freq in self.PIANO_NOTES.items():
+            path = os.path.join(self.assets_dir, f"piano_{note}.wav")
+            if not os.path.exists(path):
+                signal = self._synthesize_piano_note(freq)
+                self._save_wav(path, signal)
+
+        for drum in self.DRUM_NAMES:
+            path = os.path.join(self.assets_dir, f"drum_{drum}.wav")
+            if not os.path.exists(path):
+                signal = self._synthesize_drum(drum)
+                self._save_wav(path, signal)
+
+    def _load_sounds(self):
+        """WAV dosyalarını Pygame Sound nesneleri olarak belleğe (RAM) yükler."""
+        for note in self.PIANO_NOTES:
+            path = os.path.join(self.assets_dir, f"piano_{note}.wav")
+            self.piano_sounds[note] = pygame.mixer.Sound(path)
+
+        for drum in self.DRUM_NAMES:
+            path = os.path.join(self.assets_dir, f"drum_{drum}.wav")
+            self.drum_sounds[drum] = pygame.mixer.Sound(path)
+
+    def play_piano(self, note: str, volume: float = 0.85):
+        """Belirtilen piyano notasını çalar."""
+        sound = self.piano_sounds.get(note)
+        if sound is not None:
+            channel = pygame.mixer.find_channel(True)
+            if channel is not None:
+                channel.set_volume(float(np.clip(volume, 0.05, 1.0)))
+                channel.play(sound)
+
+    def play_drum(self, drum: str, volume: float = 1.0):
+        """
+        Belirtilen davul sesini dinamik ses seviyesiyle (velocity-sensitive volume) çalar.
+        volume: Dikey vuruş hızından (v_y = dy / dt) hesaplanan [0.1, 1.0] arası değer.
+        """
+        sound = self.drum_sounds.get(drum)
+        if sound is not None:
+            channel = pygame.mixer.find_channel(True)
+            if channel is not None:
+                channel.set_volume(float(np.clip(volume, 0.1, 1.0)))
+                channel.play(sound)
+
+
+if __name__ == "__main__":
+    import time
+
+    print("Ses motoru başlatılıyor ve WAV dosyaları kontrol ediliyor...")
+    engine = SoundEngine()
+    print("Piyano testi (Do - Mi - Sol - İnce Do)...")
+    for n in ["C4", "E4", "G4", "C5"]:
+        engine.play_piano(n)
+        time.sleep(0.25)
+
+    print("Davul dinamik ses seviyesi (Velocity) testi...")
+    for d, vol in [("Kick", 0.4), ("HiHat", 0.6), ("Snare", 0.85), ("Crash", 1.0)]:
+        print(f" -> {d} çalınıyor (Volume: {vol})")
+        engine.play_drum(d, volume=vol)
+        time.sleep(0.3)
+
+    time.sleep(0.6)
+    print("Ses motoru testi başarıyla tamamlandı!")
