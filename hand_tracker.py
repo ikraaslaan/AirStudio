@@ -35,6 +35,10 @@ class HandTracker:
             "Left": deque(maxlen=window_size),
             "Right": deque(maxlen=window_size),
         }
+        self.trail_history = {
+            "Left": deque(maxlen=8),
+            "Right": deque(maxlen=8),
+        }
         self.prev_state = {}  # {"Left": (y, timestamp), "Right": (y, timestamp)}
 
         # MediaPipe sürümüne göre uygun motoru başlat (1.x Tasks API veya 0.10.x Solutions API)
@@ -122,15 +126,20 @@ class HandTracker:
             if draw_landmarks:
                 self._draw_skeleton(frame, landmarks)
 
-            # İşaret parmağı ucu (Landmark #8) ham piksel koordinatları
+            # İşaret parmağı ucu (Landmark #8) ve dip eklemi (Landmark #5) ham koordinatları
             tip = landmarks[self.INDEX_FINGER_TIP]
+            mcp = landmarks[5]
             raw_x, raw_y = int(tip.x * w), int(tip.y * h)
+            mcp_x, mcp_y = int(mcp.x * w), int(mcp.y * h)
 
             # 1. Hareketli Ortalama Filtresi (Moving Average Smoothing)
             buf = self.history.setdefault(hand_key, deque(maxlen=self.window_size))
             buf.append((raw_x, raw_y))
             smooth_x = int(np.mean([p[0] for p in buf]))
             smooth_y = int(np.mean([p[1] for p in buf]))
+
+            trail_buf = self.trail_history.setdefault(hand_key, deque(maxlen=8))
+            trail_buf.append((smooth_x, smooth_y))
 
             # 2. Sayısal Türev ile Dikey Hız Hesabı: v_y = (y_t - y_{t-1}) / dt
             vy = 0.0
@@ -148,13 +157,23 @@ class HandTracker:
                 cv2.circle(frame, (smooth_x, smooth_y), 12, (255, 255, 255), 2)
 
             detected_fingers.append(
-                {"hand": hand_key, "x": smooth_x, "y": smooth_y, "vy": vy}
+                {
+                    "hand": hand_key,
+                    "x": smooth_x,
+                    "y": smooth_y,
+                    "vy": vy,
+                    "mcp_x": mcp_x,
+                    "mcp_y": mcp_y,
+                    "trail": list(trail_buf),
+                }
             )
 
         # Kameradan çıkan ellerin geçmişini temizle
         for key in list(self.history.keys()):
             if key not in seen_hands:
                 self.history[key].clear()
+                if key in self.trail_history:
+                    self.trail_history[key].clear()
                 self.prev_state.pop(key, None)
 
         return detected_fingers
