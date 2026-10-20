@@ -16,6 +16,8 @@ class HandTracker:
     """
 
     INDEX_FINGER_TIP = 8
+    PALM_CENTER = 9          # Avuç içi merkezi (Orta parmak MCP eklemi)
+    STICK_EXTENSION = 110.0  # Parmak ucundan ileriye doğru baget uzatma miktarı (piksel)
     MODEL_URL = (
         "https://storage.googleapis.com/mediapipe-models/"
         "hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task"
@@ -126,35 +128,52 @@ class HandTracker:
             if draw_landmarks:
                 self._draw_skeleton(frame, landmarks)
 
-            # İşaret parmağı ucu (Landmark #8) ve dip eklemi (Landmark #5) ham koordinatları
+            # İşaret parmağı ucu (Landmark #8) ve Avuç İçi Merkezi (Landmark #9) ham koordinatları
             tip = landmarks[self.INDEX_FINGER_TIP]
-            mcp = landmarks[5]
+            palm = landmarks[self.PALM_CENTER]
             raw_x, raw_y = int(tip.x * w), int(tip.y * h)
-            mcp_x, mcp_y = int(mcp.x * w), int(mcp.y * h)
+            raw_px, raw_py = int(palm.x * w), int(palm.y * h)
 
             # 1. Hareketli Ortalama Filtresi (Moving Average Smoothing)
             buf = self.history.setdefault(hand_key, deque(maxlen=self.window_size))
-            buf.append((raw_x, raw_y))
+            buf.append((raw_x, raw_y, raw_px, raw_py))
             smooth_x = int(np.mean([p[0] for p in buf]))
             smooth_y = int(np.mean([p[1] for p in buf]))
+            palm_x = int(np.mean([p[2] for p in buf]))
+            palm_y = int(np.mean([p[3] for p in buf]))
+
+            # 2. Vektörel Sanal Baget Hesabı: Avuç İçi (P9) -> İşaret Parmağı Ucu (P8) yönelim vektörü
+            dx = float(smooth_x - palm_x)
+            dy = float(smooth_y - palm_y)
+            norm = float(np.hypot(dx, dy))
+            if norm > 5.0:
+                ux, uy = dx / norm, dy / norm
+            else:
+                ux, uy = 0.0, -1.0
+
+            # Baget ucunu parmak ucundan ileriye doğru STICK_EXTENSION (110 px) kadar uzat
+            stick_x = int(smooth_x + ux * self.STICK_EXTENSION)
+            stick_y = int(smooth_y + uy * self.STICK_EXTENSION)
 
             trail_buf = self.trail_history.setdefault(hand_key, deque(maxlen=8))
-            trail_buf.append((smooth_x, smooth_y))
+            trail_buf.append((stick_x, stick_y))
 
-            # 2. Sayısal Türev ile Dikey Hız Hesabı: v_y = (y_t - y_{t-1}) / dt
+            # 3. Sayısal Türev ile Dikey Hız Hesabı: v_y = (y_t - y_{t-1}) / dt
             vy = 0.0
+            stick_vy = 0.0
             if hand_key in self.prev_state:
-                prev_y, prev_t = self.prev_state[hand_key]
+                prev_y, prev_stick_y, prev_t = self.prev_state[hand_key]
                 dt = now - prev_t
                 if dt > 1e-4:
-                    vy = (smooth_y - prev_y) / dt  # piksel / saniye (+ değer: aşağı yönlü vuruş)
+                    vy = (smooth_y - prev_y) / dt              # Parmak ucu dikey hızı (px/s)
+                    stick_vy = (stick_y - prev_stick_y) / dt   # Baget ucu dikey hızı (px/s)
 
-            self.prev_state[hand_key] = (smooth_y, now)
+            self.prev_state[hand_key] = (smooth_y, stick_y, now)
 
             # Parmak ucunu ekranda vurgula
             if draw_landmarks:
-                cv2.circle(frame, (smooth_x, smooth_y), 10, (0, 255, 255), -1)
-                cv2.circle(frame, (smooth_x, smooth_y), 12, (255, 255, 255), 2)
+                cv2.circle(frame, (smooth_x, smooth_y), 8, (0, 255, 255), -1)
+                cv2.circle(frame, (smooth_x, smooth_y), 10, (255, 255, 255), 2)
 
             detected_fingers.append(
                 {
@@ -162,8 +181,11 @@ class HandTracker:
                     "x": smooth_x,
                     "y": smooth_y,
                     "vy": vy,
-                    "mcp_x": mcp_x,
-                    "mcp_y": mcp_y,
+                    "palm_x": palm_x,
+                    "palm_y": palm_y,
+                    "stick_x": stick_x,
+                    "stick_y": stick_y,
+                    "stick_vy": stick_vy,
                     "trail": list(trail_buf),
                 }
             )
