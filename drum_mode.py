@@ -1,23 +1,29 @@
+import time
 import cv2
 import numpy as np
+from background_engine import BackgroundEngine
 
 
 class DrumMode:
     """
     Sanal Davul Modülü.
-    - 6 Parçalı Yarım Ay Davul Kokpiti (Crash, High Tom, Low Tom, Hi-Hat, Snare, Kick)
-      ve parçaları birbirine bağlayan 3B Krom Sahne Kafesi (Drum Rack).
-    - Sanal Baget (Virtual Drumsticks) ve parmak hareket izi (Motion Trail).
-    - Çakışma tespiti (Collision Detection) ve durum kilidi (Debouncing).
+    - Çizim Katmanları Sırası:
+      1. Arka Plan (BackgroundEngine: 'Dark Overlay AR' veya 'Dark Studio')
+      2. Enstrüman Kaplamaları (3B Krom Drum Rack + 6 Parçalı 3B Davul/Zil Kokpiti)
+      3. Sanal Bagetler (Avuç İçi P9 -> İşaret Parmağı P8 vektörel uzatılmış baget + Motion Trail)
+      4. Efektler (Temas noktasında Flash FX ışık patlaması ve Ripple şok dalgası)
+      5. HUD Paneli (Üst bilgi barı ve alt canlı hız/şiddet telemetri paneli)
     """
 
-    def __init__(self, sound_engine):
+    def __init__(self, sound_engine, bg_engine: BackgroundEngine | None = None):
         self.sound_engine = sound_engine
+        self.bg_engine = bg_engine if bg_engine is not None else BackgroundEngine()
         # Her elin o an kilitli olduğu davul parçasını saklar (Debouncing)
         self.active_pads = {}  # {"Right": "Snare", "Left": None}
         self.last_played = "Henuz calinmadi"
         self.last_vy = 0.0      # Son vuruştaki dikey hız (v_y = dy / dt)
         self.last_volume = 0.0  # Dikey hıza göre hesaplanan dinamik ses şiddeti [0.30 - 1.0]
+        self.impact_effects = []  # Vuruş noktasındaki Flash FX ve Ripple dalgaları listesi
         self._sprite_cache = {}  # 3B davul/zil dokularını performans için önbellekte tutar
 
     def _get_kit_pieces(self, w: int, h: int) -> list[dict]:
@@ -237,61 +243,104 @@ class DrumMode:
         )
 
     def _draw_drumsticks_and_trails(self, frame: np.ndarray, fingers: list[dict]):
-        """Ellerde sanal davul bageti (Virtual Drumstick) ve hareket kuyruğu (Motion Trail) çizer."""
+        """
+        Avuç İçi (Landmark 9) -> İşaret Parmağı Ucu (Landmark 8) vektörüyle ileri uzanan
+        Ahşap/Metalik Sanal Baget (Virtual Drumsticks) ve hareket izi (Motion Trail) çizer.
+        """
         for finger in fingers:
             fx, fy = finger["x"], finger["y"]
+            palm_x = finger.get("palm_x", fx)
+            palm_y = finger.get("palm_y", fy + 70)
+            stick_x = finger.get("stick_x", fx)
+            stick_y = finger.get("stick_y", fy)
             trail = finger.get("trail", [])
 
-            # 1. Hız Kuyruğu (Comet / Motion Trail)
+            # 1. Baget Ucu Hareket Kuyruğu (Comet / Motion Trail)
             if len(trail) >= 2:
                 for i in range(1, len(trail)):
                     ratio = i / float(len(trail))
-                    thickness = max(2, int(10 * ratio))
-                    # Turkuazdan parlak sarıya geçişli iz
-                    color = (int(255 * (1 - ratio)), int(220 + 35 * ratio), 255)
+                    thickness = max(2, int(9 * ratio))
+                    # Altın/kehribar tonundan parlak beyaza geçişli baget izi
+                    color = (int(90 + 140 * ratio), int(175 + 75 * ratio), 255)
                     cv2.line(frame, trail[i - 1], trail[i], color, thickness, cv2.LINE_AA)
 
-            # 2. Sanal Baget (Parmak kökünden parmak ucuna uzanan ahşap/neon baget)
-            mcp_x = finger.get("mcp_x", fx)
-            mcp_y = finger.get("mcp_y", fy + 60)
-            dx, dy = fx - mcp_x, fy - mcp_y
-            length = np.hypot(dx, dy)
-            if length > 5:
-                ux, uy = dx / length, dy / length
-            else:
-                ux, uy = 0.0, -1.0
+            # 2. Vektörel Ahşap + Metalik Baget Gövdesi (Avuç İçi P9 -> Baget Ucu P_tip)
+            # Dış koyu kontur / gölge katmanı
+            cv2.line(frame, (palm_x, palm_y), (stick_x, stick_y), (25, 30, 40), 13, cv2.LINE_AA)
+            # Cilalı sıcak ahşap (Ceviz/Meşe) ana gövde katmanı
+            cv2.line(frame, (palm_x, palm_y), (stick_x, stick_y), (65, 135, 205), 8, cv2.LINE_AA)
+            # Üst metalik/vernik parlama çizgisi (Specular Highlight)
+            cv2.line(frame, (palm_x, palm_y), (stick_x, stick_y), (170, 220, 250), 2, cv2.LINE_AA)
 
-            # Baget sapı (geriye doğru uzanan kısım) ve uç noktası
-            handle_x = int(fx - ux * 115)
-            handle_y = int(fy - uy * 115)
+            # Parmak ucundaki (Landmark 8) metalik tutuş bileziği (Ferrule)
+            cv2.circle(frame, (fx, fy), 6, (190, 200, 210), -1, cv2.LINE_AA)
+            cv2.circle(frame, (fx, fy), 7, (50, 55, 65), 1, cv2.LINE_AA)
 
-            # Baget dış gölgesi ve ahşap gövdesi
-            cv2.line(frame, (handle_x, handle_y), (fx, fy), (30, 45, 70), 10, cv2.LINE_AA)
-            cv2.line(frame, (handle_x, handle_y), (fx, fy), (110, 190, 245), 5, cv2.LINE_AA)
+            # 3. İleri Uzatılmış Baget Topuzu (Stick Tip - Temas Noktası)
+            cv2.circle(frame, (stick_x, stick_y), 14, (60, 180, 245), 2, cv2.LINE_AA)   # Dış ışık halesi
+            cv2.circle(frame, (stick_x, stick_y), 9, (140, 225, 255), -1, cv2.LINE_AA)  # Sedefli/altın topuz
+            cv2.circle(frame, (stick_x, stick_y), 4, (255, 255, 255), -1, cv2.LINE_AA)  # Parlak merkez çekirdek
 
-            # Parlak Baget Topuzu (Tip)
-            cv2.circle(frame, (fx, fy), 11, (0, 255, 255), -1, cv2.LINE_AA)
-            cv2.circle(frame, (fx, fy), 13, (255, 255, 255), 2, cv2.LINE_AA)
+    def _draw_impact_effects(self, frame: np.ndarray, now: float):
+        """Vuruş noktasında anlık Işık Patlaması (Flash FX) ve yayılan Şok Dalgası (Ripple) çizer."""
+        active = []
+        for fx in self.impact_effects:
+            elapsed = now - fx["start_t"]
+            duration = fx["duration"]
+            if elapsed >= duration:
+                continue
+
+            progress = elapsed / duration
+            cx, cy = fx["x"], fx["y"]
+            vol = fx["vol"]
+
+            # A) Flash FX: İlk 0.12 saniyede temas noktasında parlak ışık patlaması
+            if elapsed < 0.12:
+                flash_ratio = 1.0 - (elapsed / 0.12)
+                flash_r = int((18 + 26 * vol) * flash_ratio)
+                if flash_r > 2:
+                    overlay = frame.copy()
+                    cv2.circle(overlay, (cx, cy), flash_r, (140, 240, 255), -1, cv2.LINE_AA)
+                    cv2.circle(overlay, (cx, cy), max(2, flash_r // 2), (255, 255, 255), -1, cv2.LINE_AA)
+                    alpha = 0.75 * flash_ratio
+                    cv2.addWeighted(overlay, alpha, frame, 1.0 - alpha, 0, frame)
+
+            # B) Ripple Effect: Temas noktasından dışarı doğru büyüyüp sönümlenen şok halkası
+            cur_r = int(fx["start_r"] + (fx["max_r"] - fx["start_r"]) * progress)
+            ring_thick = max(1, int(fx["thickness"] * (1.0 - 0.65 * progress)))
+            ring_alpha = max(0.10, (1.0 - progress) * 0.70)
+
+            ring_overlay = frame.copy()
+            cv2.circle(ring_overlay, (cx, cy), cur_r, fx["color"], ring_thick, cv2.LINE_AA)
+            cv2.addWeighted(ring_overlay, ring_alpha, frame, 1.0 - ring_alpha, 0, frame)
+
+            active.append(fx)
+        self.impact_effects = active
 
     def update_and_draw(self, frame: np.ndarray, fingers: list[dict]):
-        """Çakışma tespiti, ses çalma, 6 parçalı davul kokpiti ve sanal baget çizimi."""
+        """
+        Çizim katmanlarını şu sırayla işler:
+        Arka Plan -> Enstrüman Kaplamaları -> Sanal Bagetler -> Efektler -> HUD Paneli
+        """
         h, w, _ = frame.shape
-        pieces = self._get_kit_pieces(w, h)
+        now = time.perf_counter()
 
+        pieces = self._get_kit_pieces(w, h)
         pressed_names = set()
         current_hands = set()
 
-        # 1. Collision Detection (Çakışma Tespiti), Dinamik Ses Şiddeti (v_y) ve Debouncing
+        # Baget Ucu (stick_x, stick_y) ile Çakışma Tespiti, Dinamik Ses (v_y) ve Debouncing
         for finger in fingers:
             hand_id = finger["hand"]
-            fx, fy = finger["x"], finger["y"]
-            vy = finger.get("vy", 0.0)  # Kareler arası sayısal türevden gelen dikey hız (v_y = dy / dt)
+            sx = finger.get("stick_x", finger["x"])
+            sy = finger.get("stick_y", finger["y"])
+            vy = finger.get("stick_vy", finger.get("vy", 0.0))
             current_hands.add(hand_id)
 
             hit_piece = None
             for p in pieces:
-                # Öklid mesafesi ile parmak ucunun dairesel davul/zil alanında olup olmadığını kontrol et
-                if np.hypot(fx - p["cx"], fy - p["cy"]) <= p["r"]:
+                # Öklid mesafesi ile baget ucunun dairesel davul/zil alanında olup olmadığını kontrol et
+                if np.hypot(sx - p["cx"], sy - p["cy"]) <= p["r"]:
                     hit_piece = p
                     break
 
@@ -300,10 +349,9 @@ class DrumMode:
 
             if hit_name is not None:
                 pressed_names.add(hit_name)
-                # Sadece parmak davula ilk girdiğinde tetikle (Debouncing / Durum Kilidi)
+                # Sadece baget ucu davula ilk girdiğinde tetikle (Debouncing / Durum Kilidi)
                 if hit_name != prev_name:
-                    # Dikey vuruş hızını (|v_y|) [80 px/s - 1100 px/s] aralığından
-                    # [%30 - %100] dinamik ses seviyesine (velocity-sensitive volume) doğrusal ölçekle
+                    # Dikey vuruş hızını (|v_y|) [%30 - %100] dinamik ses seviyesine ölçekle
                     speed = max(0.0, abs(vy))
                     volume = float(np.interp(speed, [80.0, 1100.0], [0.30, 1.0]))
 
@@ -312,6 +360,22 @@ class DrumMode:
                     self.last_vy = speed
                     self.last_volume = volume
 
+                    # Vuruş şiddetine göre şok dalgası rengi
+                    fx_color = (100, 240, 255) if volume < 0.7 else (60, 175, 255)
+                    self.impact_effects.append(
+                        {
+                            "x": sx,
+                            "y": sy,
+                            "start_t": now,
+                            "duration": 0.36,
+                            "start_r": 12,
+                            "max_r": int(hit_piece["r"] * (0.65 + 0.55 * volume)),
+                            "thickness": int(3 + 5 * volume),
+                            "color": fx_color,
+                            "vol": volume,
+                        }
+                    )
+
             self.active_pads[hand_id] = hit_name
 
         # Kameradan çıkan ellerin durum kilitlerini temizle
@@ -319,22 +383,37 @@ class DrumMode:
             if hand_id not in current_hands:
                 del self.active_pads[hand_id]
 
-        # 2. Üst ve Alt Stüdyo Panelleri (Yarı Saydam Arka Plan)
-        overlay = frame.copy()
-        cv2.rectangle(overlay, (0, 0), (w, int(h * 0.10)), (20, 22, 30), -1)
-        hud_y1 = int(h * 0.84)
-        cv2.rectangle(overlay, (int(w * 0.06), hud_y1), (int(w * 0.94), h - 18), (20, 22, 30), -1)
-        cv2.addWeighted(overlay, 0.72, frame, 0.28, 0, frame)
+        # -------------------------------------------------------------------------
+        # KATMAN 1: ARKA PLAN KATMANI (Background Engine: Dark Overlay AR / Dark Studio)
+        # -------------------------------------------------------------------------
+        self.bg_engine.apply(frame)
 
-        # 3. Önce Krom Sahne Kafesini (Drum Rack), üstüne 6 Davul/Zil Parçasını Çiz
+        # -------------------------------------------------------------------------
+        # KATMAN 2: ENSTRÜMAN KAPLAMALARI (3B Krom Drum Rack + 6 Parçalı 3B Davul/Zil)
+        # -------------------------------------------------------------------------
         self._draw_drum_rack(frame, pieces)
         for p in pieces:
             self._blend_sprite(frame, p, p["name"] in pressed_names)
 
-        # 4. Sanal Bagetleri ve Hareket İzini (Motion Trail) En Üste Çiz
+        # -------------------------------------------------------------------------
+        # KATMAN 3: SANAL BAGETLER (Vektörel Ahşap/Metalik Bagetler ve Motion Trail)
+        # -------------------------------------------------------------------------
         self._draw_drumsticks_and_trails(frame, fingers)
 
-        # 5. Başlık ve Alt HUD Bilgileri (Enstrüman, Dikey Hız v_y ve % Ses Şiddeti Barı)
+        # -------------------------------------------------------------------------
+        # KATMAN 4: EFEKTLER (Temas Noktasında Flash FX ve Ripple Şok Dalgası)
+        # -------------------------------------------------------------------------
+        self._draw_impact_effects(frame, now)
+
+        # -------------------------------------------------------------------------
+        # KATMAN 5: HUD PANELİ (Üst Bilgi Barı ve Alt Canlı Telemetri Paneli)
+        # -------------------------------------------------------------------------
+        hud_y1 = int(h * 0.84)
+        overlay = frame.copy()
+        cv2.rectangle(overlay, (0, 0), (w, int(h * 0.10)), (18, 20, 28), -1)
+        cv2.rectangle(overlay, (int(w * 0.06), hud_y1), (int(w * 0.94), h - 18), (18, 20, 28), -1)
+        cv2.addWeighted(overlay, 0.78, frame, 0.22, 0, frame)
+
         cv2.putText(
             frame,
             "AIR STUDIO  |  DRUM MODE",
@@ -342,6 +421,19 @@ class DrumMode:
             cv2.FONT_HERSHEY_DUPLEX,
             0.85,
             (255, 255, 255),
+            2,
+            cv2.LINE_AA,
+        )
+
+        # Sağ üstte aktif arka plan modu ve geçiş kısayolu ('B' tuşu)
+        bg_text = f"[B] Arka Plan: {self.bg_engine.current_mode}"
+        cv2.putText(
+            frame,
+            bg_text,
+            (int(w * 0.62), int(h * 0.065)),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.62,
+            (120, 220, 255),
             2,
             cv2.LINE_AA,
         )
@@ -376,7 +468,6 @@ class DrumMode:
         cv2.rectangle(frame, (bar_x1, bar_y1), (bar_x2, bar_y2), (55, 60, 75), -1)
         fill_w = int((bar_x2 - bar_x1) * self.last_volume)
         if fill_w > 0:
-            # Şiddet yükseldikçe yeşilden turuncu/kırmızıya dönen bar rengi
             bar_color = (60, 230, 120) if self.last_volume < 0.7 else (40, 140, 255)
             cv2.rectangle(frame, (bar_x1, bar_y1), (bar_x1 + fill_w, bar_y2), bar_color, -1)
         cv2.rectangle(frame, (bar_x1, bar_y1), (bar_x2, bar_y2), (180, 190, 205), 1)
@@ -398,7 +489,7 @@ if __name__ == "__main__":
     from hand_tracker import HandTracker
     from sound_engine import SoundEngine
 
-    print("Davul Kokpiti + Sanal Baget testi başlatılıyor... Çıkmak için 'q' tuşuna basın.")
+    print("Davul Modu başlatılıyor... Arka plan değiştirmek için 'B', çıkmak için 'Q' tuşuna basın.")
     cap = cv2.VideoCapture(0, cv2.CAP_DSHOW)
     cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
     cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
@@ -406,7 +497,8 @@ if __name__ == "__main__":
 
     tracker = HandTracker()
     sound = SoundEngine()
-    drum = DrumMode(sound)
+    bg = BackgroundEngine(overlay_darkness=0.65)
+    drum = DrumMode(sound, bg_engine=bg)
 
     while cap.isOpened():
         ret, frame = cap.read()
@@ -414,12 +506,17 @@ if __name__ == "__main__":
             break
 
         frame = cv2.flip(frame, 1)
-        fingers = tracker.process_frame(frame, draw_landmarks=True)
+        # MediaPipe el analizini karartmadan ÖNCE ham görüntüde yap
+        fingers = tracker.process_frame(frame, draw_landmarks=False)
         drum.update_and_draw(frame, fingers)
 
-        cv2.imshow("Air Studio - Davul Modu Testi (Cikis: Q)", frame)
-        if (cv2.waitKey(1) & 0xFF) in (ord("q"), 27):
+        cv2.imshow("Air Studio - Davul Modu Testi (B: Arka Plan | Q: Cikis)", frame)
+        key = cv2.waitKey(1) & 0xFF
+        if key in (ord("q"), 27):
             break
+        elif key in (ord("b"), ord("B")):
+            new_mode = bg.toggle_mode()
+            print(f"Arka plan modu değiştirildi -> {new_mode}")
 
     cap.release()
     cv2.destroyAllWindows()
