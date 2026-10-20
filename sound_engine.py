@@ -27,7 +27,7 @@ class SoundEngine:
         "C5": 523.25,   # İnce Do
     }
 
-    DRUM_NAMES = ["Kick", "Snare", "HiHat", "Crash"]
+    DRUM_NAMES = ["Kick", "Snare", "HiHat", "Crash", "HighTom", "LowTom"]
 
     def __init__(self, assets_dir: str = "assets/sounds", sample_rate: int = 44100):
         self.assets_dir = assets_dir
@@ -87,11 +87,11 @@ class SoundEngine:
         if drum_type == "Kick":
             duration = 0.35
             t = np.linspace(0, duration, int(self.sample_rate * duration), endpoint=False)
-            # Frekansı 150 Hz'den 40 Hz'e hızla düşen bas vuruş (pitch sweep)
-            freq_sweep = 40 + 110 * np.exp(-25 * t)
+            # Frekansı 180 Hz'den 55 Hz'e düşen bas vuruş + laptop hoparlörü için üst harmonik ve tokmak darbesi
+            freq_sweep = 55 + 125 * np.exp(-22 * t)
             phase = 2 * np.pi * np.cumsum(freq_sweep) / self.sample_rate
-            envelope = np.exp(-9.0 * t)
-            signal = np.sin(phase) * envelope
+            punch = rng.uniform(-0.5, 0.5, len(t)) * np.exp(-65 * t)
+            signal = (np.sin(phase) + 0.65 * np.sin(2 * phase) + punch) * np.exp(-8.5 * t)
 
         elif drum_type == "Snare":
             duration = 0.30
@@ -109,6 +109,24 @@ class SoundEngine:
             metallic = np.sin(2 * np.pi * 6500 * t) + np.sin(2 * np.pi * 9200 * t)
             envelope = np.exp(-35 * t)
             signal = (0.7 * noise * metallic) * envelope
+
+        elif drum_type == "HighTom":
+            duration = 0.34
+            t = np.linspace(0, duration, int(self.sample_rate * duration), endpoint=False)
+            # Yüksek Tom (260 Hz -> 145 Hz) + 2. harmonik ve baget darbesi
+            freq_sweep = 145 + 115 * np.exp(-20 * t)
+            phase = 2 * np.pi * np.cumsum(freq_sweep) / self.sample_rate
+            attack = rng.uniform(-0.4, 0.4, len(t)) * np.exp(-55 * t)
+            signal = (np.sin(phase) + 0.60 * np.sin(2 * phase) + attack) * np.exp(-7.5 * t)
+
+        elif drum_type == "LowTom":
+            duration = 0.38
+            t = np.linspace(0, duration, int(self.sample_rate * duration), endpoint=False)
+            # Derin Tom (195 Hz -> 105 Hz) + 2. ve 3. harmonik ile gür gövde sesi
+            freq_sweep = 105 + 90 * np.exp(-18 * t)
+            phase = 2 * np.pi * np.cumsum(freq_sweep) / self.sample_rate
+            attack = rng.uniform(-0.4, 0.4, len(t)) * np.exp(-55 * t)
+            signal = (np.sin(phase) + 0.65 * np.sin(2 * phase) + 0.30 * np.sin(3 * phase) + attack) * np.exp(-6.8 * t)
 
         else:  # Crash
             duration = 0.75
