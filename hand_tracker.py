@@ -53,10 +53,10 @@ class HandTracker:
                 base_options=base_options,
                 running_mode=mp.tasks.vision.RunningMode.VIDEO,
                 num_hands=max_hands,
-                # Oda ışığında ve hızlı vuruşlarda elin kopmaması için optimize güven eşikleri
-                min_hand_detection_confidence=0.45,
-                min_hand_presence_confidence=0.45,
-                min_tracking_confidence=0.45,
+                # El sırtı, yan açı ve hızlı darbuka/davul vuruşlarında kopmaması için hassas eşikler
+                min_hand_detection_confidence=0.25,
+                min_hand_presence_confidence=0.25,
+                min_tracking_confidence=0.25,
             )
             self.landmarker = mp.tasks.vision.HandLandmarker.create_from_options(options)
             self._start_time = time.perf_counter()
@@ -71,8 +71,8 @@ class HandTracker:
             self.hands = self.mp_hands.Hands(
                 static_image_mode=False,
                 max_num_hands=max_hands,
-                min_detection_confidence=0.45,
-                min_tracking_confidence=0.45,
+                min_detection_confidence=0.25,
+                min_tracking_confidence=0.25,
             )
 
     def _ensure_model_file(self) -> str:
@@ -172,15 +172,17 @@ class HandTracker:
 
             # 3. Sayısal Türev ile Dikey Hız Hesabı: v_y = (y_t - y_{t-1}) / dt
             vy = 0.0
+            palm_vy = 0.0
             stick_vy = 0.0
             if hand_key in self.prev_state:
-                prev_y, prev_stick_y, prev_t = self.prev_state[hand_key]
+                prev_y, prev_palm_y, prev_stick_y, prev_t = self.prev_state[hand_key]
                 dt = now - prev_t
                 if dt > 1e-4:
                     vy = (smooth_y - prev_y) / dt              # Parmak ucu dikey hızı (px/s)
+                    palm_vy = (palm_y - prev_palm_y) / dt      # El/avuç merkezi dikey hızı (px/s)
                     stick_vy = (stick_y - prev_stick_y) / dt   # Baget ucu dikey hızı (px/s)
 
-            self.prev_state[hand_key] = (smooth_y, stick_y, now)
+            self.prev_state[hand_key] = (smooth_y, palm_y, stick_y, now)
 
             # Parmak ucunu ekranda vurgula
             if draw_landmarks:
@@ -197,6 +199,7 @@ class HandTracker:
                     "wrist_y": wrist_y,
                     "palm_x": palm_x,
                     "palm_y": palm_y,
+                    "palm_vy": palm_vy,
                     "stick_x": stick_x,
                     "stick_y": stick_y,
                     "stick_vy": stick_vy,

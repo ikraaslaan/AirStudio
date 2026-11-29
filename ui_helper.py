@@ -210,3 +210,73 @@ def draw_camera_circle(
     # Dış koyu çerçeve ve ince parlayan stüdyo halkası
     cv2.circle(frame, (cx, cy), radius + 3, (12, 14, 20), 4, cv2.LINE_AA)
     cv2.circle(frame, (cx, cy), radius + 1, ring_color, 2, cv2.LINE_AA)
+
+
+def draw_real_hands(frame: np.ndarray, cam_frame: np.ndarray | None, fingers: list[dict]):
+    """
+    Landmark-Guided Real Hand Cutout:
+    MediaPipe'ın 21 eklem noktasını kullanarak ham kamera görüntüsünden YALNIZCA
+    kullanıcının gerçek ellerini (arkadaki oda/duvar olmadan) yumuşak kenarlı bir
+    maskeyle keser ve altına hafif 3B temas gölgesi vererek 3B enstrümanın üzerine koyar.
+    """
+    if cam_frame is None or not fingers:
+        return
+
+    h, w, _ = frame.shape
+    mask = np.zeros((h, w), dtype=np.uint8)
+    has_any = False
+
+    # Avuç içi poligonu (Bilek + 5 parmak kökü)
+    palm_indices = [0, 1, 2, 5, 9, 13, 17]
+
+    for finger in fingers:
+        lms = finger.get("landmarks")
+        if not lms:
+            continue
+        has_any = True
+        pts = [(int(nx * w), int(ny * h)) for nx, ny in lms]
+
+        # El büyüklüğüne orantılı kalınlık (kameraya yakın/uzak mesafeye otomatik uyum)
+        palm_px = max(35.0, float(np.hypot(pts[9][0] - pts[0][0], pts[9][1] - pts[0][1])))
+        finger_thick = max(14, int(palm_px * 0.24))
+
+        # 1. Avuç içi ve bilek gövdesi dolgusu
+        palm_poly = np.array([pts[i] for i in palm_indices], dtype=np.int32)
+        cv2.fillConvexPoly(mask, palm_poly, 255)
+        cv2.polylines(mask, [palm_poly], True, 255, max(10, int(palm_px * 0.16)), cv2.LINE_AA)
+
+        # 2. 5 parmağın her birini anatomik kalınlıkta çiz
+        for i, j in _HAND_CONNECTIONS:
+            cv2.line(mask, pts[i], pts[j], 255, finger_thick, cv2.LINE_AA)
+        for px, py in pts:
+            cv2.circle(mask, (px, py), finger_thick // 2, 255, -1, cv2.LINE_AA)
+
+    if not has_any:
+        return
+
+    # Yalnızca ellerin bulunduğu sınırlı dikdörtgende (ROI) çalış -> çok yüksek FPS!
+    ys, xs = np.where(mask > 0)
+    if len(xs) == 0:
+        return
+    pad = 24
+    x1, y1 = max(0, int(xs.min()) - pad), max(0, int(ys.min()) - pad)
+    x2, y2 = min(w, int(xs.max()) + pad), min(h, int(ys.max()) + pad)
+
+    roi_mask = mask[y1:y2, x1:x2]
+    # Yumuşak kenar geçişi (Feathered Alpha)
+    soft_mask = cv2.GaussianBlur(roi_mask, (19, 19), 0).astype(np.float32) / 255.0
+
+    # Hafif 3B temas gölgesi (elin enstrüman yüzeyine düşen gölgesi)
+    shadow_mask = np.zeros_like(soft_mask)
+    sh_y, sh_x = 8, 6
+    if (y2 - y1) > sh_y and (x2 - x1) > sh_x:
+        shadow_mask[sh_y:, sh_x:] = soft_mask[:-sh_y, :-sh_x] * 0.42
+
+    dst_roi = frame[y1:y2, x1:x2].astype(np.float32)
+    dst_roi *= (1.0 - shadow_mask[..., None])
+
+    # Gerçek el görüntüsünü hafif stüdyo kontrastıyla harmanla
+    cam_roi = cam_frame[y1:y2, x1:x2].astype(np.float32) * 1.05
+    alpha_3c = soft_mask[..., None]
+    blended = np.clip(cam_roi * alpha_3c + dst_roi * (1.0 - alpha_3c), 0, 255)
+    frame[y1:y2, x1:x2] = blended.astype(np.uint8)
