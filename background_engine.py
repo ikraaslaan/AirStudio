@@ -16,8 +16,8 @@ class BackgroundEngine:
     MODE_DARK_STUDIO = "Dark Studio"
 
     def __init__(self, overlay_darkness: float = 0.65):
-        # Varsayılan mod: %65 karartılmış AR kamera görüntüsü
-        self.modes = [self.MODE_DARK_OVERLAY_AR, self.MODE_DARK_STUDIO]
+        # Varsayılan mod: Tamamen temiz karanlık stüdyo fonu ('B' ile AR moduna geçilebilir)
+        self.modes = [self.MODE_DARK_STUDIO, self.MODE_DARK_OVERLAY_AR]
         self.current_idx = 0
         self.overlay_darkness = float(np.clip(overlay_darkness, 0.50, 0.85))
         self._studio_bg_cache = {}
