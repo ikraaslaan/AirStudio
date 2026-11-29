@@ -15,9 +15,10 @@ class HandTracker:
     - Sayısal türev ile dikey vuruş hızını (v_y = dy / dt) hesaplar.
     """
 
-    INDEX_FINGER_TIP = 8
+    WRIST = 0                # Bilek eklemi (bükülmeyen kararlı eksen başlangıcı)
+    INDEX_FINGER_TIP = 8     # İşaret parmağı ucu (Piyano dokunma noktası)
     PALM_CENTER = 9          # Avuç içi merkezi (Orta parmak MCP eklemi)
-    STICK_EXTENSION = 110.0  # Parmak ucundan ileriye doğru baget uzatma miktarı (piksel)
+    STICK_EXTENSION = 85.0   # Parmak ucundan ileriye doğru kontrollü baget uzatma miktarı (piksel)
     MODEL_URL = (
         "https://storage.googleapis.com/mediapipe-models/"
         "hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task"
@@ -52,12 +53,14 @@ class HandTracker:
                 base_options=base_options,
                 running_mode=mp.tasks.vision.RunningMode.VIDEO,
                 num_hands=max_hands,
-                min_hand_detection_confidence=0.65,
-                min_hand_presence_confidence=0.65,
-                min_tracking_confidence=0.65,
+                # Oda ışığında ve hızlı vuruşlarda elin kopmaması için optimize güven eşikleri
+                min_hand_detection_confidence=0.45,
+                min_hand_presence_confidence=0.45,
+                min_tracking_confidence=0.45,
             )
             self.landmarker = mp.tasks.vision.HandLandmarker.create_from_options(options)
             self._start_time = time.perf_counter()
+            self._last_ts_ms = 0  # Monotonik artan zaman damgası koruması
         else:
             import ctypes
             import mediapipe.python.solution_base as sb
@@ -68,8 +71,8 @@ class HandTracker:
             self.hands = self.mp_hands.Hands(
                 static_image_mode=False,
                 max_num_hands=max_hands,
-                min_detection_confidence=0.65,
-                min_tracking_confidence=0.65,
+                min_detection_confidence=0.45,
+                min_tracking_confidence=0.45,
             )
 
     def _ensure_model_file(self) -> str:
@@ -86,7 +89,9 @@ class HandTracker:
         extracted = []
         if self.use_tasks_api:
             mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb_frame)
-            timestamp_ms = int((time.perf_counter() - self._start_time) * 1000) + 1
+            raw_ts = int((time.perf_counter() - self._start_time) * 1000) + 1
+            timestamp_ms = max(self._last_ts_ms + 1, raw_ts)
+            self._last_ts_ms = timestamp_ms
             res = self.landmarker.detect_for_video(mp_image, timestamp_ms)
             for landmarks, handedness in zip(res.hand_landmarks, res.handedness):
                 extracted.append((handedness[0].category_name, landmarks))
@@ -98,13 +103,15 @@ class HandTracker:
         return extracted
 
     def _draw_skeleton(self, frame: np.ndarray, landmarks: list):
-        """21 eklem noktasını ve el iskeletini görüntü üzerine çizer."""
+        """21 eklem noktasını ve el iskeletini şık, yüksek kontrastlı çizgilerle çizer."""
         h, w, _ = frame.shape
         pts = [(int(lm.x * w), int(lm.y * h)) for lm in landmarks]
         for i, j in self.HAND_CONNECTIONS:
-            cv2.line(frame, pts[i], pts[j], (200, 200, 200), 2)
-        for px, py in pts:
-            cv2.circle(frame, (px, py), 4, (255, 100, 0), -1)
+            cv2.line(frame, pts[i], pts[j], (235, 210, 90), 2, cv2.LINE_AA)
+        for idx, (px, py) in enumerate(pts):
+            color = (0, 255, 255) if idx == self.INDEX_FINGER_TIP else (255, 255, 255)
+            r = 6 if idx == self.INDEX_FINGER_TIP else 3
+            cv2.circle(frame, (px, py), r, color, -1, cv2.LINE_AA)
 
     def process_frame(self, frame: np.ndarray, draw_landmarks: bool = True) -> list[dict]:
         """
@@ -128,30 +135,35 @@ class HandTracker:
             if draw_landmarks:
                 self._draw_skeleton(frame, landmarks)
 
-            # İşaret parmağı ucu (Landmark #8) ve Avuç İçi Merkezi (Landmark #9) ham koordinatları
+            # Bilek (Landmark #0), İşaret Parmağı Ucu (Landmark #8) ve Avuç İçi (Landmark #9) ham koordinatları
+            wrist = landmarks[self.WRIST]
             tip = landmarks[self.INDEX_FINGER_TIP]
             palm = landmarks[self.PALM_CENTER]
+            raw_wx, raw_wy = int(wrist.x * w), int(wrist.y * h)
             raw_x, raw_y = int(tip.x * w), int(tip.y * h)
             raw_px, raw_py = int(palm.x * w), int(palm.y * h)
 
             # 1. Hareketli Ortalama Filtresi (Moving Average Smoothing)
             buf = self.history.setdefault(hand_key, deque(maxlen=self.window_size))
-            buf.append((raw_x, raw_y, raw_px, raw_py))
+            buf.append((raw_x, raw_y, raw_px, raw_py, raw_wx, raw_wy))
             smooth_x = int(np.mean([p[0] for p in buf]))
             smooth_y = int(np.mean([p[1] for p in buf]))
             palm_x = int(np.mean([p[2] for p in buf]))
             palm_y = int(np.mean([p[3] for p in buf]))
+            wrist_x = int(np.mean([p[4] for p in buf]))
+            wrist_y = int(np.mean([p[5] for p in buf]))
 
-            # 2. Vektörel Sanal Baget Hesabı: Avuç İçi (P9) -> İşaret Parmağı Ucu (P8) yönelim vektörü
-            dx = float(smooth_x - palm_x)
-            dy = float(smooth_y - palm_y)
+            # 2. Vektörel Sanal Baget Hesabı: Bükülmeyen kemik ekseni Bilek (P0) -> Avuç İçi (P9)
+            # (Parmak bükülse bile açı sapmaz ve titreme/savrulma yaşanmaz)
+            dx = float(palm_x - wrist_x)
+            dy = float(palm_y - wrist_y)
             norm = float(np.hypot(dx, dy))
-            if norm > 5.0:
+            if norm > 10.0:
                 ux, uy = dx / norm, dy / norm
             else:
                 ux, uy = 0.0, -1.0
 
-            # Baget ucunu parmak ucundan ileriye doğru STICK_EXTENSION (110 px) kadar uzat
+            # Baget ucunu işaret parmağı ucundan ileriye doğru STICK_EXTENSION (85 px) kadar uzat
             stick_x = int(smooth_x + ux * self.STICK_EXTENSION)
             stick_y = int(smooth_y + uy * self.STICK_EXTENSION)
 
@@ -181,12 +193,15 @@ class HandTracker:
                     "x": smooth_x,
                     "y": smooth_y,
                     "vy": vy,
+                    "wrist_x": wrist_x,
+                    "wrist_y": wrist_y,
                     "palm_x": palm_x,
                     "palm_y": palm_y,
                     "stick_x": stick_x,
                     "stick_y": stick_y,
                     "stick_vy": stick_vy,
                     "trail": list(trail_buf),
+                    "landmarks": [(lm.x, lm.y) for lm in landmarks],
                 }
             )
 
