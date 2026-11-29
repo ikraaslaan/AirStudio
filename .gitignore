@@ -6,4 +6,5 @@ __pycache__/
 *.pyc
 
 # Otomatik üretilen ses ve indirilen model dosyaları
-assets/
+assets/sounds/
+assets/hand_landmarker.task
