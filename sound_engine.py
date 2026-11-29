@@ -27,7 +27,10 @@ class SoundEngine:
         "C5": 523.25,   # İnce Do
     }
 
-    DRUM_NAMES = ["Kick", "Snare", "HiHat", "Crash", "HighTom", "LowTom"]
+    DRUM_NAMES = [
+        "Kick", "Snare", "HiHat", "Crash", "HighTom", "LowTom",
+        "DarbukaDum", "DarbukaTek", "DarbukaKa", "DarbukaSlap",
+    ]
 
     def __init__(self, assets_dir: str = "assets/sounds", sample_rate: int = 44100):
         self.assets_dir = assets_dir
@@ -127,6 +130,55 @@ class SoundEngine:
             phase = 2 * np.pi * np.cumsum(freq_sweep) / self.sample_rate
             attack = rng.uniform(-0.4, 0.4, len(t)) * np.exp(-55 * t)
             signal = (np.sin(phase) + 0.65 * np.sin(2 * phase) + 0.30 * np.sin(3 * phase) + attack) * np.exp(-6.8 * t)
+
+        elif drum_type == "DarbukaDum":
+            duration = 0.42
+            t = np.linspace(0, duration, int(self.sample_rate * duration), endpoint=False)
+            # DÜM: Derin, sıcak ve yankılı darbuka gövde bası (195 Hz -> 95 Hz) + harmonikler
+            freq_sweep = 95 + 100 * np.exp(-26 * t)
+            phase = 2 * np.pi * np.cumsum(freq_sweep) / self.sample_rate
+            slap_attack = rng.uniform(-0.35, 0.35, len(t)) * np.exp(-75 * t)
+            signal = (
+                1.00 * np.sin(phase)
+                + 0.55 * np.sin(2.0 * phase)
+                + 0.22 * np.sin(3.0 * phase)
+                + slap_attack
+            ) * np.exp(-5.8 * t)
+
+        elif drum_type == "DarbukaTek":
+            duration = 0.22
+            t = np.linspace(0, duration, int(self.sample_rate * duration), endpoint=False)
+            # TEK: Parlak, keskin sağ kenar vuruşu (yüksek zar tınısı + hafif metalik tınlama)
+            rim_modes = (
+                0.75 * np.sin(2 * np.pi * 510 * t)
+                + 0.55 * np.sin(2 * np.pi * 890 * t)
+                + 0.35 * np.sin(2 * np.pi * 1480 * t)
+            ) * np.exp(-18 * t)
+            snap = rng.uniform(-1.0, 1.0, len(t)) * np.exp(-48 * t)
+            signal = rim_modes + 0.50 * snap
+
+        elif drum_type == "DarbukaKa":
+            duration = 0.17
+            t = np.linspace(0, duration, int(self.sample_rate * duration), endpoint=False)
+            # KA: Hızlı ritim tamamlayıcı ince ve net sol kenar vuruşu
+            rim_modes = (
+                0.70 * np.sin(2 * np.pi * 640 * t)
+                + 0.50 * np.sin(2 * np.pi * 1120 * t)
+                + 0.30 * np.sin(2 * np.pi * 1820 * t)
+            ) * np.exp(-24 * t)
+            snap = rng.uniform(-1.0, 1.0, len(t)) * np.exp(-58 * t)
+            signal = rim_modes + 0.45 * snap
+
+        elif drum_type == "DarbukaSlap":
+            duration = 0.20
+            t = np.linspace(0, duration, int(self.sample_rate * duration), endpoint=False)
+            # SLAP / TOK: Patlayıcı ve tok şaplak vuruşu
+            pop = (
+                0.85 * np.sin(2 * np.pi * 340 * t)
+                + 0.55 * np.sin(2 * np.pi * 980 * t)
+            ) * np.exp(-22 * t)
+            crack = rng.uniform(-1.0, 1.0, len(t)) * np.exp(-32 * t)
+            signal = 0.65 * pop + 0.85 * crack
 
         else:  # Crash
             duration = 0.75
