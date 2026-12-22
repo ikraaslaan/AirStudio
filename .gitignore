@@ -8,3 +8,7 @@ __pycache__/
 # Otomatik üretilen ses ve indirilen model dosyaları
 assets/sounds/
 assets/hand_landmarker.task
+
+# Yerel sunum ve rapor belgeleri (GitHub'da sadece kodlar tutulur)
+*.pptx
+*.docx
