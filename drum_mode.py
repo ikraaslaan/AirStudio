@@ -1,3 +1,14 @@
+"""
+drum_mode.py - Sanal Davul (Bateri) Enstrüman Modülü
+----------------------------------------------------
+6 parçalı 3B akustik bateri sahnesini (Crash, High Tom, Low Tom, Hi-Hat, Snare, Kick) yönetir.
+Temel mekanikler:
+- Bilek (0) -> Avuç İçi (9) ekseninde ileri uzanan ahşap/altın sanal bagetler.
+- Öklid mesafesiyle dairesel davul/zil çakışma kontrolü (np.hypot <= r).
+- Sayısal dikey hız türevine (v_y) göre %30–%100 dinamik ses seviyesi (velocity).
+- Temas noktasında tek geçişli Flash FX ışık patlaması ve yayılan Ripple şok dalgası.
+"""
+
 import os
 import time
 import cv2
@@ -8,18 +19,18 @@ from ui_helper import draw_camera_circle, draw_rounded_panel, draw_text_tr, open
 
 class DrumMode:
     """
-    Sanal Davul Modülü (Gerçekçi 3B Stüdyo Bateri Sahnesi).
-    - Çizim Katmanları Sırası:
-      1. Arka Plan & 3B Bateri Sahnesi (Dark Studio veya Dark Overlay AR harmanlaması)
-      2. Aktif Vuruş Vurgusu (Vurulan davul/zil etrafında parlayan halka + etiket)
-      3. Sanal Bagetler (Kararlı Bilek P0 -> Avuç P9 ekseniyle ileri uzanan ahşap/metalik baget)
-      4. Efektler (Temas noktasında tek geçişli Flash FX ve Ripple şok dalgası)
-      5. HUD Paneli & Sağ Üst Yuvarlak Kamera/El Takibi Önizlemesi
+    3B Stüdyo Bateri Modülü.
+    Çizim sırası:
+    1. Arka Plan & 3B Bateri Sahnesi (assets/images/drum_kit.png)
+    2. Davul/Zil Etiketleri
+    3. Vektörel Sanal Bagetler ve Hareket Kuyruğu (Motion Trail)
+    4. Tek Geçişli Vuruş Efektleri (Parlama, Flash FX ve Ripple Şok Dalgası)
+    5. Modern HUD Paneli & Sağ Üst Yuvarlak El Takibi Dairesi
     """
 
     KIT_IMAGE_PATH = os.path.join("assets", "images", "drum_kit.png")
 
-    # 1280x720 drum_kit.png üzerindeki 6 parçanın tam merkez ve yarıçap oranları
+    # 3B bateri görselindeki 6 parçanın normalize merkez (cx, cy) ve yarıçap (r) oranları
     KIT_ZONES = [
         {"name": "Crash",   "label": "CRASH",    "sub": '18" Bronz Zil', "cx": 0.251, "cy": 0.260, "r": 0.193},
         {"name": "HighTom", "label": "HIGH TOM", "sub": '12" Üst Tom',   "cx": 0.430, "cy": 0.365, "r": 0.117},
@@ -34,23 +45,24 @@ class DrumMode:
         self.bg_engine = bg_engine if bg_engine is not None else BackgroundEngine()
         # Her elin o an kilitli olduğu davul parçasını saklar (Debouncing)
         self.active_pads = {}
+        # Vurulan parçanın kenar parlamasını 0.24 sn göstermek için son vuruş zamanları
         self.pad_flash_time = {}
         self.last_played = "Vuruş bekleniyor..."
-        self.last_vy = 0.0
-        self.last_volume = 0.0
-        self.impact_effects = []
-        self._kit_cache = {}
+        self.last_vy = 0.0         # Alt HUD çubuğunda gösterilen son dikey hız (px/s)
+        self.last_volume = 0.0     # Hızdan hesaplanan son dinamik ses şiddeti [0.30 - 1.0]
+        self.impact_effects = []   # Ekranda aktif olarak genişleyen Flash FX / Ripple listesi
+        self._kit_cache = {}       # Ölçeklenmiş bateri görselini bellekte tutan önbellek
         self._kit_raw = self._load_kit_image()
 
     def _load_kit_image(self) -> np.ndarray | None:
-        """Gerçekçi 3B stüdyo bateri sahnesini diskten yükler."""
+        """3B bateri sahnesini diskten yükler (Türkçe yol uyumlu np.fromfile ile)."""
         if os.path.exists(self.KIT_IMAGE_PATH):
             data = np.fromfile(self.KIT_IMAGE_PATH, dtype=np.uint8)
             return cv2.imdecode(data, cv2.IMREAD_COLOR)
         return None
 
     def _get_kit_canvas(self, w: int, h: int) -> np.ndarray | None:
-        """Bateri görselini ekran boyutuna ölçekleyip önbellekte tutar."""
+        """Bateri görselini ekran boyutuna bir kez ölçekleyip önbellekten döndürür."""
         if self._kit_raw is None:
             return None
         key = (w, h)
@@ -65,7 +77,7 @@ class DrumMode:
         self.impact_effects.clear()
 
     def _get_pieces(self, w: int, h: int) -> list[dict]:
-        """Oransal vuruş alanlarını mevcut ekran piksel koordinatlarına çevirir."""
+        """Oransal davul vuruş alanlarını ekranın mevcut (w, h) piksel koordinatlarına çevirir."""
         return [
             {
                 "name": z["name"],
@@ -79,7 +91,7 @@ class DrumMode:
         ]
 
     def _draw_drumsticks_and_trails(self, frame: np.ndarray, fingers: list[dict]):
-        """Kararlı Bilek (P0) -> Avuç İçi (P9) ekseninde ileri uzanan ahşap/metalik bagetleri çizer."""
+        """HandTracker'dan gelen vektörel baget ucuyla ahşap/altın baget ve ışık kuyruğu çizer."""
         for finger in fingers:
             fx, fy = finger["x"], finger["y"]
             palm_x = finger.get("palm_x", fx)
@@ -88,7 +100,7 @@ class DrumMode:
             stick_y = finger.get("stick_y", fy)
             trail = finger.get("trail", [])
 
-            # 1. Baget ucu hareket kuyruğu (Motion Trail)
+            # 1. Baget ucunun son 8 karesinden incelerek kaybolan hareket kuyruğu (Motion Trail)
             if len(trail) >= 2:
                 for i in range(1, len(trail)):
                     ratio = i / float(len(trail))
@@ -96,25 +108,29 @@ class DrumMode:
                     color = (int(90 + 145 * ratio), int(180 + 70 * ratio), 255)
                     cv2.line(frame, trail[i - 1], trail[i], color, thickness, cv2.LINE_AA)
 
-            # 2. Ahşap + metalik parlama katmanlı baget gövdesi
-            cv2.line(frame, (palm_x, palm_y), (stick_x, stick_y), (18, 22, 30), 12, cv2.LINE_AA)
-            cv2.line(frame, (palm_x, palm_y), (stick_x, stick_y), (68, 138, 210), 7, cv2.LINE_AA)
-            cv2.line(frame, (palm_x, palm_y), (stick_x, stick_y), (185, 228, 252), 2, cv2.LINE_AA)
+            # 2. Üç katmanlı ahşap + metalik parlama gövdeli sanal baget
+            cv2.line(frame, (palm_x, palm_y), (stick_x, stick_y), (18, 22, 30), 12, cv2.LINE_AA)    # Dış gölge
+            cv2.line(frame, (palm_x, palm_y), (stick_x, stick_y), (68, 138, 210), 7, cv2.LINE_AA)   # Ahşap gövde
+            cv2.line(frame, (palm_x, palm_y), (stick_x, stick_y), (185, 228, 252), 2, cv2.LINE_AA)  # Vernik yansıma
 
-            # 3. İleri uzatılmış parlak baget topuzu (Temas noktası)
+            # 3. Bagetin en ucundaki parlak vuruş topuzu (temas noktası)
             cv2.circle(frame, (stick_x, stick_y), 13, (65, 195, 255), 2, cv2.LINE_AA)
             cv2.circle(frame, (stick_x, stick_y), 8, (145, 232, 255), -1, cv2.LINE_AA)
             cv2.circle(frame, (stick_x, stick_y), 4, (255, 255, 255), -1, cv2.LINE_AA)
 
     def _draw_impact_effects(self, frame: np.ndarray, pieces: list[dict], now: float):
         """
-        Vurulan davulun çevresindeki parlak vurgu halkasını, temas noktasındaki Flash FX'i
-        ve yayılan Ripple şok dalgasını tek bir hızlı toplamsal (additive) katmanda çizer.
+        Tüm aktif vuruş parlamalarını, Flash FX ışık patlamasını ve Ripple şok dalgalarını
+        TEK bir boş katmanda toplayıp cv2.add ile hızlı toplamsal (additive) ışık olarak ekler.
         """
+        # Aktif efekt veya parlama yoksa boş katman ayırmadan çık (bellek/FPS optimizasyonu)
+        if not self.pad_flash_time and not self.impact_effects:
+            return
+
         fx_layer = np.zeros_like(frame)
         has_fx = False
 
-        # Vurulan davul/zil çevresinde kısa süreli 3B sıcak altın kenar parlaması
+        # Vurulan davul/zilin çevresinde 0.24 sn sönümlenen Sıcak Altın kenar parlaması
         for p in pieces:
             hit_t = self.pad_flash_time.get(p["name"], -1.0)
             elapsed = now - hit_t
@@ -122,10 +138,17 @@ class DrumMode:
                 fade = 1.0 - (elapsed / 0.24)
                 glow_c = tuple(int(c * fade) for c in (95, 195, 245))
                 cv2.circle(fx_layer, (p["cx"], p["cy"]), p["r"], glow_c, 6, cv2.LINE_AA)
-                cv2.circle(fx_layer, (p["cx"], p["cy"]), int(p["r"] * 0.96), tuple(int(c * fade * 0.30) for c in (90, 185, 240)), -1, cv2.LINE_AA)
+                cv2.circle(
+                    fx_layer,
+                    (p["cx"], p["cy"]),
+                    int(p["r"] * 0.96),
+                    tuple(int(c * fade * 0.30) for c in (90, 185, 240)),
+                    -1,
+                    cv2.LINE_AA,
+                )
                 has_fx = True
 
-        # Temas noktasındaki Flash FX (Işık Patlaması) ve Ripple (Şok Dalgası)
+        # Temas noktasındaki Flash FX (ilk 0.12 sn) ve genişleyen Ripple şok halkası
         active = []
         for fx in self.impact_effects:
             elapsed = now - fx["start_t"]
@@ -153,6 +176,8 @@ class DrumMode:
         self.impact_effects = active
         if has_fx:
             cv2.add(frame, fx_layer, dst=frame)
+        else:
+            self.pad_flash_time.clear()
 
     def update_and_draw(
         self,
@@ -161,15 +186,15 @@ class DrumMode:
         cam_preview: np.ndarray | None = None,
     ):
         """
-        Katmanlı çizim sırası:
-        1. Arka Plan & 3B Bateri Sahnesi -> 2. Etiketler -> 3. Sanal Bagetler -> 4. Efektler -> 5. HUD & Sağ Üst Kamera
+        Baget ucu çakışma kontrolü, dikey hıza (v_y) göre dinamik ses çalma
+        ve 5 katmanlı 3B bateri sahnesi çizimini gerçekleştirir.
         """
         h, w, _ = frame.shape
         now = time.perf_counter()
         pieces = self._get_pieces(w, h)
         current_hands = set()
 
-        # Çakışma Tespiti (Collision Detection), Dinamik Ses (v_y) ve Durum Kilidi (Debouncing)
+        # ÇAKIŞMA TESPİTİ (Collision Detection), DİNAMİK SES (v_y) VE DURUM KİLİDİ (Debouncing)
         for finger in fingers:
             hand_id = finger["hand"]
             sx = finger.get("stick_x", finger["x"])
@@ -177,6 +202,7 @@ class DrumMode:
             vy = finger.get("stick_vy", finger.get("vy", 0.0))
             current_hands.add(hand_id)
 
+            # Öklid mesafesiyle baget ucunun hangi dairesel davul/zil içinde olduğunu bul
             hit_piece = None
             for p in pieces:
                 if np.hypot(sx - p["cx"], sy - p["cy"]) <= p["r"]:
@@ -186,8 +212,9 @@ class DrumMode:
             hit_name = hit_piece["name"] if hit_piece else None
             prev_name = self.active_pads.get(hand_id)
 
+            # Yalnızca baget ucu yeni bir davul/zile girdiğinde tetikle (Debouncing)
             if hit_name is not None and hit_name != prev_name:
-                # Dikey hızı (|v_y|) [%30 - %100] dinamik ses seviyesine doğrusal ölçekle
+                # Dikey hız büyüklüğünü [80 - 1100 px/s] aralığından [%30 - %100] sese ölçekle
                 speed = max(0.0, abs(vy))
                 volume = float(np.interp(speed, [80.0, 1100.0], [0.30, 1.0]))
 
@@ -197,6 +224,7 @@ class DrumMode:
                 self.last_vy = speed
                 self.last_volume = volume
 
+                # Vuruş şiddetine göre büyüyen ve kalınlaşan şok dalgası kaydı oluştur
                 fx_color = (105, 200, 248) if volume < 0.7 else (65, 165, 255)
                 self.impact_effects.append(
                     {
@@ -214,42 +242,37 @@ class DrumMode:
 
             self.active_pads[hand_id] = hit_name
 
+        # Kameradan çıkan ellerin durum kilitlerini temizle
         for hand_id in list(self.active_pads.keys()):
             if hand_id not in current_hands:
                 del self.active_pads[hand_id]
 
-        # KATMAN 1 & 2: ARKA PLAN + GERÇEKÇİ 3B STÜDYO BATERİ SAHNESİ
+        # KATMAN 1 & 2: ARKA PLAN + 3B GERÇEKÇİ STÜDYO BATERİ SAHNESİ
         kit_bg = self._get_kit_canvas(w, h)
         if kit_bg is not None:
             if self.bg_engine.current_mode == BackgroundEngine.MODE_DARK_STUDIO:
                 frame[:] = kit_bg
             else:
-                # Dark Overlay AR: Kullanıcının koyulaştırılmış kamera silüeti + 3B bateri sahnesi
+                # Dark Overlay AR: %65 karartılmış kamera silüeti + 3B bateri sahnesi
                 self.bg_engine.apply(frame)
                 cv2.addWeighted(kit_bg, 0.72, frame, 0.45, 0, frame)
         else:
             self.bg_engine.apply(frame)
 
-        # Parçaların üzerinde çok zarif, göze batmayan etiketler
+        # Her davul/zil parçasının üzerinde sade Türkçe etiketler
         for p in pieces:
             is_dark_head = p["name"] == "Kick"
             lbl_color = (225, 230, 240) if is_dark_head else (55, 58, 68)
             ty = p["cy"] + int(p["r"] * 0.52) if p["name"] in ("Crash", "HiHat") else p["cy"]
             draw_text_tr(frame, p["label"], p["cx"], ty, size=14, color=lbl_color, bold=True, align="center")
 
-        # KATMAN 3: SANAL BAGETLER VE HAREKET İZİ
+        # KATMAN 3: SANAL BAGETLER VE HAREKET KUYRUĞU
         self._draw_drumsticks_and_trails(frame, fingers)
 
-        # KATMAN 4: VURUŞ EFEKTLERİ (Parlama, Flash FX ve Ripple Şok Dalgası)
+        # KATMAN 4: VURUŞ PARLAMASI, FLASH FX VE RIPPLE ŞOK DALGASI
         self._draw_impact_effects(frame, pieces, now)
 
-        # KATMAN 5: MODERN HUD PANELİ & SAĞ ÜST YUVARLAK EL TAKİBİ DAİRESİ
-        # Sol üst sade stüdyo başlık kartı
-        draw_rounded_panel(frame, 24, 20, 290, 82, radius=16, fill_color=(18, 20, 28), alpha=0.82)
-        draw_text_tr(frame, "AIR STUDIO", 44, 42, size=19, color=(245, 248, 255), bold=True)
-        draw_text_tr(frame, f"DAVUL  •  [B] {self.bg_engine.current_mode}", 44, 65, size=11, color=(105, 200, 248), bold=True)
-
-        # Sağ Üst Köşe: Keskin Yuvarlak Canlı Kamera & 21 Noktalı El Takibi Dairesi (Sıcak Altın Paleti)
+        # KATMAN 5: SAĞ ÜST YUVARLAK KAMERA ÖNİZLEMESİ VE ALT BİLGİ ÇUBUĞU
         if cam_preview is not None:
             has_hand = len(fingers) > 0
             ring_color = (95, 195, 245) if has_hand else (95, 105, 125)
@@ -266,7 +289,7 @@ class DrumMode:
             status_lbl = "El Algılandı" if has_hand else "El Bekleniyor"
             draw_text_tr(frame, status_lbl, circle_cx, circle_cy + circle_r + 16, size=12, color=ring_color, bold=True, align="center")
 
-        # Alt sade, ince yuvarlatılmış bilgi çubuğu
+        # Alt bilgi çubuğu (son vurulan parça, dikey hız v_y ve % şiddet barı)
         bar_h = 48
         by1, by2 = h - bar_h - 14, h - 14
         bx1, bx2 = int(w * 0.16), int(w * 0.84)
@@ -287,7 +310,7 @@ class DrumMode:
             align="right",
         )
 
-        # İnce modern şiddet çubuğu (Sıcak Altın -> Parlak Kehribar)
+        # Vuruş şiddetine göre dolan Sıcak Altın ilerleme çubuğu
         vx1, vx2 = bx2 - 178, bx2 - 22
         vy1, vy2 = mid_y - 6, mid_y + 6
         draw_rounded_panel(frame, vx1, vy1, vx2, vy2, radius=6, fill_color=(45, 50, 65), alpha=0.95, border_color=None)
@@ -298,6 +321,7 @@ class DrumMode:
 
 
 if __name__ == "__main__":
+    # Bu dosya tek başına çalıştırıldığında yalnızca Davul modunu test eder
     from hand_tracker import HandTracker
     from sound_engine import SoundEngine
 
