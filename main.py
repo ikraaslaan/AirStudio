@@ -9,6 +9,7 @@ birleştirir; hem temassız (el ile) hem de klavyeden mod geçişini yönetir.
 import time
 import cv2
 from background_engine import BackgroundEngine
+from curtain_exit import CurtainExitController
 from darbuka_mode import DarbukaMode
 from drum_mode import DrumMode
 from hand_tracker import HandTracker
@@ -42,8 +43,11 @@ class AirStudioApp:
         ]
         self.current_idx = 0  # Varsayılan başlangıç modu: 0 -> Piyano
 
-        # 3. Üst ortadaki bekletme süreli (Dwell-Time) ışıklı oval müzik menüsü
+        # 3. Sağ üst kamera dairesi altındaki bekletme süreli ışıklı oval müzik menüsü
         self.menu = RadialModeMenu([label for label, _ in self.modes])
+
+        # 4. Tüm modlarda gizli çalışan parmak şıklatma -> kırmızı perde kapanış yöneticisi
+        self.curtain = CurtainExitController()
 
     def switch_mode(self, new_idx: int):
         """
@@ -63,7 +67,7 @@ class AirStudioApp:
         Her karede sırasıyla: Görüntü Al -> Aynala -> El Analizi -> Mod Kontrolü -> Çizim -> Klavye.
         """
         print("Air Studio başlatılıyor...")
-        print("Kısayollar -> [1] Piyano | [2] Davul | [3] Darbuka | [4] Arp | [M] Sonraki Mod | [B] Arka Plan | [F] Piyano Parmak | [Q] Çıkış")
+        print("Kısayollar -> [1-4/M] Mod | [B] Arka Plan | [F] Piyano Parmak | [P / Parmak Şıklatma] Perde Çıkış | [Q] Hızlı Çıkış")
 
         # Kamerayı Windows MSMF sürücüsüyle HD çözünürlükte aç
         cap = open_camera(1280, 720)
@@ -91,19 +95,25 @@ class AirStudioApp:
             cam_preview = frame.copy()  # Sağ üstteki yuvarlak önizleme dairesi için ham kopya
             fingers = self.tracker.process_frame(frame, draw_landmarks=False)
 
-            # 2. Sol üstteki ışıklı müzik dairesi ve aşağı doğru açılan oval menüyü güncelle
-            selected_idx = self.menu.update(fingers, frame.shape[1], frame.shape[0], now)
-            if selected_idx is not None:
-                self.switch_mode(selected_idx)
+            # 2. Parmak şıklatma kontrolü: şıklatıldığında perde kapanır, bitince çıkış yapılır
+            if self.curtain.update(fingers, now):
+                break
 
-            # 3. Aktif enstrüman sahnesini güncelle ve çiz
-            #    Menü açıkken yanlışlıkla arkadaki enstrümanı çalmamak için parmak etkileşimi duraklatılır
+            # 3. Perde kapanmıyorsa sağ köşedeki oval menüyü güncelle
+            if not self.curtain.is_closing:
+                selected_idx = self.menu.update(fingers, frame.shape[1], frame.shape[0], now)
+                if selected_idx is not None:
+                    self.switch_mode(selected_idx)
+
+            # 4. Aktif enstrüman sahnesini güncelle ve çiz
+            #    Menü açıkken veya perde kapanırken yanlışlıkla enstrüman çalınmaz
             _, active_mode = self.modes[self.current_idx]
-            active_fingers = [] if self.menu.is_open else fingers
+            active_fingers = [] if (self.menu.is_open or self.curtain.is_closing) else fingers
             active_mode.update_and_draw(frame, active_fingers, cam_preview=cam_preview)
 
-            # 4. Sade üst başlık, sağ köşedeki müzik dairesi ve açılır oval menüyü çiz
+            # 5. Sade üst başlık, sağ köşedeki müzik menüsü ve (tetiklendiyse) kırmızı perdeyi çiz
             self.menu.draw(frame, self.current_idx, now, fingers=fingers)
+            self.curtain.draw(frame, now)
 
             cv2.imshow("Air Studio  |  Temassiz Sanal Muzik Studyosu", frame)
 
@@ -126,6 +136,9 @@ class AirStudioApp:
             elif key in (ord("f"), ord("F")) and isinstance(active_mode, PianoMode):
                 # F -> Piyanoda 4 Parmak (basarak/akor) <-> Tek Parmak (dokunmatik)
                 active_mode.toggle_finger_mode()
+            elif key in (ord("p"), ord("P")):
+                # P -> Klavyeden kırmızı perde kapanış yedeği (sunum için)
+                self.curtain.trigger(now)
 
         # Kamerayı ve OpenCV pencerelerini güvenli biçimde serbest bırak
         cap.release()
